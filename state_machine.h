@@ -24,7 +24,7 @@
 
 #include <stdint.h>
 
-#include "event_queue.h"
+#include "EEQ/event_queue.h"
 
 #ifdef __cplusplus
 extern "C" {
