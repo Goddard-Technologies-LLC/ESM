@@ -30,8 +30,14 @@
 extern "C" {
 #endif // __cplusplus
 
+// Assign these macros in build config or before including this file
+// to change these from the default.
+#ifndef MAX_EVENTS_PER_STATE
 #define MAX_EVENTS_PER_STATE 20
+#endif
+#ifndef STATE_MACHINE_STATE_MAX
 #define STATE_MACHINE_STATE_MAX 10
+#endif
 
 typedef uint32_t state_id_t;
 typedef void (*state_machine_event_handler_t)(event_t event);
