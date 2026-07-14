@@ -213,13 +213,20 @@ void fuzz_test(void) {
         int num_states = (rand() % (FUZZ_MAX_STATES - 2)) + 2;  // At least 2 states
         state_machine_t* state_machine = state_machine_create(0);  // Start at state 0
 
-        // Add random transitions
+        // Add random transitions. With ESM_SAVE_SPACE, each add packs a new slot
+        // per state (no overwrite-by-event-id), so stop once a state is full.
         int num_transitions = rand() % (num_states * MAX_EVENTS_PER_STATE);
         for (int i = 0; i < num_transitions; i++) {
             state_id_t from_state = rand() % num_states;
             state_id_t to_state = rand() % num_states;
             event_id_t event_id = rand() % MAX_EVENTS_PER_STATE;
-            
+
+            #if ESM_SAVE_SPACE == 1
+            if (state_machine->state_table[from_state].registered_event_count >= MAX_EVENTS_PER_STATE) {
+                continue;
+            }
+            #endif
+
             state_machine_add_transition(state_machine, from_state, to_state, event_id, NULL);
         }
 
@@ -494,6 +501,77 @@ int guard_condition_test(void) {
     return 0;
 }
 
+#if ESM_SAVE_SPACE == 1
+// Verify dense packing allows sparse/large event ids with a small table width.
+static void save_space_sparse_event_id_test(void) {
+    printf("\nSave-space sparse event id test:\n");
+    printf("================================\n\n");
+
+    enum {
+        SPARSE_EVENT_A = 1000,
+        SPARSE_EVENT_B = 2000,
+        SPARSE_EVENT_C = 3000
+    };
+
+    // Would fail under ESM_SAVE_SPACE=0 whenever MAX_EVENTS_PER_STATE <= these ids.
+    assert(SPARSE_EVENT_A >= MAX_EVENTS_PER_STATE);
+
+    state_machine_t *state_machine = state_machine_create(STATE_MACHINE_STATE_INIT);
+    state_machine_add_transition(
+        state_machine,
+        STATE_MACHINE_STATE_INIT,
+        STATE_MACHINE_STATE_RUN,
+        SPARSE_EVENT_A,
+        NULL);
+    state_machine_add_transition(
+        state_machine,
+        STATE_MACHINE_STATE_RUN,
+        STATE_MACHINE_STATE_ERROR,
+        SPARSE_EVENT_B,
+        NULL);
+    state_machine_add_transition(
+        state_machine,
+        STATE_MACHINE_STATE_ERROR,
+        STATE_MACHINE_STATE_INIT,
+        SPARSE_EVENT_C,
+        NULL);
+
+    assert(state_machine->state_table[STATE_MACHINE_STATE_INIT].registered_event_count == 1);
+    assert(state_machine->state_table[STATE_MACHINE_STATE_RUN].registered_event_count == 1);
+    assert(state_machine->state_table[STATE_MACHINE_STATE_ERROR].registered_event_count == 1);
+
+    event_t event_a = {SPARSE_EVENT_A, 0, NULL};
+    event_t event_b = {SPARSE_EVENT_B, 0, NULL};
+    event_t event_c = {SPARSE_EVENT_C, 0, NULL};
+
+    state_machine_event(state_machine, event_a);
+    assert(state_machine->current_state == STATE_MACHINE_STATE_RUN);
+    state_machine_event(state_machine, event_b);
+    assert(state_machine->current_state == STATE_MACHINE_STATE_ERROR);
+    state_machine_event(state_machine, event_c);
+    assert(state_machine->current_state == STATE_MACHINE_STATE_INIT);
+
+    // Re-adding the same event_id must replace, not consume another slot.
+    state_machine_add_transition(
+        state_machine,
+        STATE_MACHINE_STATE_INIT,
+        STATE_MACHINE_STATE_ERROR,
+        SPARSE_EVENT_A,
+        NULL);
+    assert(state_machine->state_table[STATE_MACHINE_STATE_INIT].registered_event_count == 1);
+    state_machine->current_state = STATE_MACHINE_STATE_INIT;
+    state_machine_event(state_machine, event_a);
+    assert(state_machine->current_state == STATE_MACHINE_STATE_ERROR);
+
+    printf("Sparse event ids %d/%d/%d work with MAX_EVENTS_PER_STATE=%d\n",
+           SPARSE_EVENT_A, SPARSE_EVENT_B, SPARSE_EVENT_C, MAX_EVENTS_PER_STATE);
+    printf("Duplicate event_id replace keeps registered_event_count unchanged\n");
+    printf("sizeof(state_machine_t)=%zu bytes\n\n", sizeof(state_machine_t));
+
+    state_machine_destroy(state_machine);
+}
+#endif
+
 // Modify main() to include the new test
 int main(void) {
     print_structure_statistics();
@@ -501,6 +579,9 @@ int main(void) {
     visualization_test();
     performance_test();
     guard_condition_test();
+#if ESM_SAVE_SPACE == 1
+    save_space_sparse_event_id_test();
+#endif
     fuzz_test();
     return 0;
 }

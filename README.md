@@ -16,11 +16,29 @@ A lightweight, efficient state machine implementation designed for embedded syst
 
 ## Configuration
 
-The state machine can be configured through the following defines in `state_machine.h`:
+Configure via compile definitions (or before including `state_machine.h`):
 
 ```c
-#define MAX_EVENTS_PER_STATE 20    // Maximum number of events per state
-#define STATE_MACHINE_STATE_MAX 10  // Maximum number of states
+#define MAX_EVENTS_PER_STATE 20    // Table width; see ESM_SAVE_SPACE below
+#define STATE_MACHINE_STATE_MAX 10 // Maximum number of states
+#define ESM_SAVE_SPACE 0           // 0 = O(1) index by event id (default)
+                                   // 1 = dense pack + linear lookup
+```
+
+### `ESM_SAVE_SPACE`
+
+| Mode | Dispatch | Meaning of `MAX_EVENTS_PER_STATE` | Best when |
+|------|----------|-----------------------------------|-----------|
+| `0` (default) | Direct index by `event_id` | Must be greater than the largest event id | Event ids are small / contiguous and speed matters |
+| `1` | Linear lookup of packed slots | Max transitions stored **per state** | Few transitions per state, or large/sparse event ids |
+
+In both modes, calling `state_machine_add_transition` / `state_machine_add_transition_with_guard` again for the same `(state, event_id)` **replaces** the existing transition (same as overwriting the indexed slot when `ESM_SAVE_SPACE` is `0`).
+
+Example — small table with large event ids:
+
+```c
+#define ESM_SAVE_SPACE 1
+#define MAX_EVENTS_PER_STATE 5  // only 5 transitions needed per state
 ```
 
 ## API Reference
@@ -48,7 +66,8 @@ void state_machine_event(state_machine_t* state_machine, event_t event);
 
 #### Transition Management
 ```c
-// Add transition with optional transition handler
+// Add transition with optional transition handler.
+// Re-adding the same (state, event_id) replaces the previous transition.
 void state_machine_add_transition(
     state_machine_t* state_machine,
     state_id_t state_a,
@@ -57,7 +76,8 @@ void state_machine_add_transition(
     state_machine_event_handler_t on_transition  // Optional transition handler
 );
 
-// Add transition with guard and optional transition handler
+// Add transition with guard and optional transition handler.
+// Re-adding the same (state, event_id) replaces the previous transition.
 void state_machine_add_transition_with_guard(
     state_machine_t* state_machine,
     state_id_t state_a,
@@ -118,9 +138,10 @@ void on_exit_running(event_t event) {
 state_machine_t* sm = state_machine_create(STATE_IDLE);
 
 // Add transitions
-state_machine_add_transition_with_guard(sm, STATE_IDLE, STATE_RUNNING, EVENT_START, check_can_start);
-state_machine_add_transition(sm, STATE_RUNNING, STATE_IDLE, EVENT_STOP);
-state_machine_add_transition(sm, STATE_RUNNING, STATE_ERROR, EVENT_ERROR);
+state_machine_add_transition_with_guard(
+    sm, STATE_IDLE, STATE_RUNNING, EVENT_START, NULL, check_can_start);
+state_machine_add_transition(sm, STATE_RUNNING, STATE_IDLE, EVENT_STOP, NULL);
+state_machine_add_transition(sm, STATE_RUNNING, STATE_ERROR, EVENT_ERROR, NULL);
 
 // Add state handlers
 state_machine_assign_on_enter_handler(sm, STATE_RUNNING, on_enter_running);
@@ -130,8 +151,8 @@ state_machine_assign_on_exit_handler(sm, STATE_RUNNING, on_exit_running);
 ## Performance
 
 The state machine is designed for embedded systems with:
-- O(1) event processing time
-- Deterministic memory usage
+- O(1) event processing when `ESM_SAVE_SPACE` is `0`; O(n) per state (n = registered transitions) when `ESM_SAVE_SPACE` is `1`
+- Deterministic memory usage (table is packed tightly when `ESM_SAVE_SPACE` is `1`)
 - No dynamic memory allocation during operation
 - Minimal stack usage
 
@@ -144,17 +165,22 @@ The state machine is designed for embedded systems with:
 
 ## Building and Testing
 
-The library includes a comprehensive test suite that verifies:
-- Basic state transitions
-- Guard conditions
-- State handlers
-- Performance characteristics
-- Memory usage
-- Error conditions
+The test suite covers basic transitions, guards, handlers, performance, fuzzing, and (when enabled) the save-space path with sparse event ids.
 
-To build and run tests:
 ```bash
-make test
+cmake -B build
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+This builds and runs both configurations:
+- `main` — default (`ESM_SAVE_SPACE=0`)
+- `main_save_space` — dense lookup (`ESM_SAVE_SPACE=1`, smaller `MAX_EVENTS_PER_STATE`)
+
+Coverage for both binaries:
+
+```bash
+cmake --build build --target lcov_coverage
 ```
 
 ## License
