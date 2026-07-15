@@ -32,11 +32,23 @@ extern "C" {
 
 // Assign these macros in build config or before including this file
 // to change these from the default.
+// Max table width for state_transitions[][]. Meaning depends on ESM_SAVE_SPACE:
+//   ESM_SAVE_SPACE == 0: event ids index the table, so this must be > max event id
+//   ESM_SAVE_SPACE == 1: max transitions stored per state (dense); event ids may be sparse
 #ifndef MAX_EVENTS_PER_STATE
 #define MAX_EVENTS_PER_STATE 20
 #endif
+// Maximum number of states supported, states must be contiguous and numbered < STATE_MACHINE_STATE_MAX
 #ifndef STATE_MACHINE_STATE_MAX
 #define STATE_MACHINE_STATE_MAX 10
+#endif
+// Opt-in: pack transitions densely and look up by event id (linear scan).
+// Allows a smaller MAX_EVENTS_PER_STATE when few transitions are needed per state,
+// especially with non-sequential / large event ids. Default is off for O(1) dispatch.
+// Re-adding a transition for the same (state, event_id) replaces the previous one
+// in both modes (overwrite by index when ESM_SAVE_SPACE == 0; in-place replace when == 1).
+#ifndef ESM_SAVE_SPACE
+#define ESM_SAVE_SPACE 0
 #endif
 
 typedef uint32_t state_id_t;
@@ -47,6 +59,7 @@ typedef struct {
   state_id_t state;
   state_machine_event_handler_t state_on_enter;
   state_machine_event_handler_t state_on_exit;
+  unsigned int registered_event_count;
 } state_table_entry_t;
 
 typedef struct {
@@ -70,15 +83,15 @@ state_machine_t *state_machine_create(state_id_t initial_state);
 void state_machine_destroy(state_machine_t *state_machine);
 void state_machine_event(state_machine_t *state_machine, event_t event);
 void state_machine_add_transition(
-    state_machine_t *state_machine, 
-    state_id_t state_a, 
-    state_id_t state_b, 
-    event_id_t event_id, 
+    state_machine_t *state_machine,
+    state_id_t state_a,
+    state_id_t state_b,
+    event_id_t event_id,
     state_machine_event_handler_t on_transition);
 void state_machine_add_transition_with_guard(
     state_machine_t *state_machine,
     state_id_t state_a,
-    state_id_t state_b, 
+    state_id_t state_b,
     event_id_t event_id,
     state_machine_event_handler_t on_transition,
     state_machine_guard_t guard);

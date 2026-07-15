@@ -51,4 +51,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
-          path: build/lcov_coverage/html/*
+          path: |
+            build/lcov_coverage/html
+            build/lcov_coverage/*.info

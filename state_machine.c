@@ -42,34 +42,52 @@ void state_machine_event(state_machine_t *state_machine, event_t event) {
 
   // Check if there is a transition for the event
   state_machine_transition_t *state_transitions = state_machine->state_transitions[state_machine->current_state];
-  for (int i = 0; i < MAX_EVENTS_PER_STATE; i++) {
+  state_machine_transition_t *transition = NULL;
+
+  #if ESM_SAVE_SPACE == 0
+  // Direct index by event id (fast path). Requires event_id < MAX_EVENTS_PER_STATE.
+  if (event.event_id < MAX_EVENTS_PER_STATE) {
+    state_machine_transition_t *candidate = &state_transitions[event.event_id];
+    if (candidate->init && candidate->event_id == event.event_id) {
+      if (!candidate->guard || candidate->guard(event)) {
+        transition = candidate;
+      }
+    }
+  }
+  #else
+  // Dense pack + linear lookup: MAX_EVENTS_PER_STATE is max transitions per state,
+  // so sparse/large event ids do not force a huge table.
+  for (int i = 0; i < (int)state_machine->state_table[state_machine->current_state].registered_event_count; i++) {
     if (state_transitions[i].init && state_transitions[i].event_id == event.event_id) {
-
-      // Check guard condition if it exists
       if (state_transitions[i].guard && !state_transitions[i].guard(event)) {
-        continue;  // Skip transition if guard condition is not met
+        continue;
       }
-
-      state_table_entry_t *current_state = &state_machine->state_table[state_machine->current_state];
-
-      // Call the on exit function if it exists
-      if (current_state->state_on_exit) {
-        current_state->state_on_exit(event);
-      }
-      
-      if (state_transitions[i].on_transition) {
-        state_transitions[i].on_transition(event);
-      }
-      state_machine->current_state = state_transitions[i].next_state;
-      current_state = &state_machine->state_table[state_machine->current_state];
-
-      // Call the on enter function if it exists
-      if (current_state->state_on_enter) {
-        current_state->state_on_enter(event);
-      }
-
+      transition = &state_transitions[i];
       break;
     }
+  }
+  #endif // ESM_SAVE_SPACE == 0
+
+  if (transition == NULL) {
+    return;
+  }
+
+  state_table_entry_t *current_state = &state_machine->state_table[state_machine->current_state];
+
+  // Call the on exit function if it exists
+  if (current_state->state_on_exit) {
+    current_state->state_on_exit(event);
+  }
+
+  if (transition->on_transition) {
+    transition->on_transition(event);
+  }
+  state_machine->current_state = transition->next_state;
+  current_state = &state_machine->state_table[state_machine->current_state];
+
+  // Call the on enter function if it exists
+  if (current_state->state_on_enter) {
+    current_state->state_on_enter(event);
   }
 }
 
@@ -83,14 +101,34 @@ void state_machine_add_transition_with_guard(
   assert(state_machine != NULL);
   assert(state_a < STATE_MACHINE_STATE_MAX);
   assert(state_b < STATE_MACHINE_STATE_MAX);
+
+  #if ESM_SAVE_SPACE == 0
+  // Index by event id; re-adding the same event_id overwrites that slot.
   assert(event_id < MAX_EVENTS_PER_STATE);
-  
-  state_machine->state_transitions[state_a][event_id].init = 1;
-  state_machine->state_transitions[state_a][event_id].current_state = state_a;
-  state_machine->state_transitions[state_a][event_id].next_state = state_b;
-  state_machine->state_transitions[state_a][event_id].event_id = event_id;
-  state_machine->state_transitions[state_a][event_id].guard = guard;
-  state_machine->state_transitions[state_a][event_id].on_transition = on_transition;
+  state_machine_transition_t *transition = &state_machine->state_transitions[state_a][event_id];
+  #else
+  // Dense pack: replace an existing slot with the same event_id, otherwise append.
+  state_machine_transition_t *transition = NULL;
+  unsigned int registered = state_machine->state_table[state_a].registered_event_count;
+  for (unsigned int i = 0; i < registered; i++) {
+    if (state_machine->state_transitions[state_a][i].event_id == event_id) {
+      transition = &state_machine->state_transitions[state_a][i];
+      break;
+    }
+  }
+  if (transition == NULL) {
+    assert(registered < MAX_EVENTS_PER_STATE);
+    transition = &state_machine->state_transitions[state_a][registered];
+    state_machine->state_table[state_a].registered_event_count++;
+  }
+  #endif // ESM_SAVE_SPACE == 0
+
+  transition->init = 1;
+  transition->current_state = state_a;
+  transition->next_state = state_b;
+  transition->event_id = event_id;
+  transition->guard = guard;
+  transition->on_transition = on_transition;
 }
 
 void state_machine_add_transition(
